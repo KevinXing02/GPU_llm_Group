@@ -7,12 +7,12 @@ the bottlenecks they do not cover. Baseline: `llm.c-master/train_gpt2_fp32.cu` (
 
 | Step | Question | How | Output | Status |
 |---|---|---|---|---|
-| S0 Environment | Is the platform fixed and recorded? | commit, GPU, driver, CUDA version | `environment.txt` | ready to run |
-| S1 Baseline | Is the baseline correct, and how fast is it? | compare logits, loss, gradients with PyTorch; median step time after warm-up | `verify.txt`, step time | ready to run |
-| S2 Breakdown | Which operations dominate? Is the GPU ever idle? | CUDA events per operation, Nsight Systems timeline | Fig 1 | ready to run |
-| S3 Limits | How efficient are the GEMMs, and what can A4/A5 gain at most? | TFLOPS per GEMM shape against the T4 peak, Amdahl | Fig 2, Fig 3 | ready to run |
-| S4 Cause | Is each hot kernel limited by compute or by memory? | Nsight Compute: FLOPs and DRAM bytes per kernel, roofline | Fig 4 | ready to run |
-| S5 Optimize | Can we speed up what S2 to S4 point to? | one change at a time, each verified as in S1 | compare table and figure | O1 ready to run |
+| S0 Environment | Is the platform fixed and recorded? | commit, GPU, driver, CUDA version | `environment.txt` | done on T4 |
+| S1 Baseline | Is the baseline correct, and how fast is it? | compare logits, loss, gradients with PyTorch; median step time after warm-up | `verify.txt`, step time | done on T4 |
+| S2 Breakdown | Which operations dominate? Is the GPU ever idle? | CUDA events per operation, Nsight Systems timeline | Fig 1 | done on T4 |
+| S3 Limits | How efficient are the GEMMs, and what can A4/A5 gain at most? | TFLOPS per GEMM shape against the T4 peak, Amdahl | Fig 2, Fig 3 | done on T4 |
+| S4 Cause | Is each hot kernel limited by compute or by memory? | Nsight Compute: FLOPs and DRAM bytes per kernel, roofline | Fig 4 | done on T4 |
+| S5 Optimize | Can we speed up what S2 to S4 point to? | one change at a time, each verified as in S1 | `bench.md` (fair), compare table | O1 verified; speedup needs `bench` rerun |
 | S6 Re-profile | Did it help, and what is the next bottleneck? | same scripts on the A1, A4 and A5 versions | before/after figure | after S5 |
 
 ### Optimizations (S5)
@@ -42,7 +42,8 @@ python a1.py profile    # clean timing, then per-operation timing
 python a1.py nsys       # timeline, open the .nsys-rep file in Nsight Systems
 python a1.py ncu        # Nsight Compute counters for the roofline
 python a1.py report     # figures + <tag>_SUMMARY.md
-python a1.py compare --tags baseline,a1   # before/after
+python a1.py compare --tags baseline,a1   # before/after, per category
+python a1.py bench --tags baseline,a1     # fair step-time speedup (versions alternate)
 ```
 
 Results go to `--out` (default `results/`).

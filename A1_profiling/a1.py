@@ -7,6 +7,7 @@
   python a1.py ncu                   S4  Nsight Compute counters for the roofline
   python a1.py report                S2-S4  figures and SUMMARY.md of one version
   python a1.py compare               S5/S6  step time and categories of several versions
+  python a1.py bench                 S5/S6  fair step-time comparison: versions alternate, clock locked if allowed
 
 Common options: --out DIR, --src FILE.cu (profile another version), --tag NAME, -b, -t, -n
 """
@@ -139,6 +140,54 @@ def ncu(a):
     print(f"{len(rows) - 2} kernels written to {a.tag}_ncu.csv")
 
 
+def bench(a):
+    """Step time of several versions measured under the same GPU state.
+
+    A T4 at its 70 W cap clocks lower when hot, so versions measured one after the other are not comparable.
+    The SM clock is locked when the driver allows it, and the versions alternate for several rounds."""
+    tags, srcs = a.tags.split(","), a.srcs.split(",")
+    assert len(tags) == len(srcs), "--tags and --srcs need the same number of entries"
+    exes = {}
+    for t, s in zip(tags, srcs):
+        a.tag, a.src = t, (HERE / s if not Path(s).is_absolute() else Path(s))
+        exes[t] = build_profiler(a)
+    lock = subprocess.run(["nvidia-smi", "-lgc", f"{a.lock},{a.lock}"], capture_output=True, text=True)
+    locked = lock.returncode == 0 and "not" not in lock.stdout.lower()
+    print("clock lock:", f"{a.lock} MHz" if locked else "not allowed, relying on alternation", flush=True)
+    rows = []
+    try:
+        for r in range(a.rounds):
+            for t in tags:
+                pre = BUILD / f"bench_{t}_{r}"
+                with open(f"{pre}_clocks.csv", "w") as f:
+                    mon = subprocess.Popen(["nvidia-smi", "--query-gpu=clocks.sm,temperature.gpu,utilization.gpu",
+                                            "--format=csv,noheader,nounits", "-lms", "200"], stdout=f)
+                    try:
+                        run([exes[t], "-b", a.b, "-t", a.t, "-n", a.n, "-p", 0, "-o", pre], cwd=LLM)
+                    finally:
+                        mon.terminate()
+                        mon.wait()
+                busy = [list(map(float, l.split(","))) for l in open(f"{pre}_clocks.csv") if l.count(",") == 2]
+                busy = sorted(x for x in busy if x[2] > 90) or [[0, 0, 0]]
+                steps = [l.split(",") for l in open(f"{pre}_steps.csv").read().splitlines()[1:]]
+                ms = sorted(float(x[3]) for x in steps if x[1] == "0")
+                rows.append((r, t, ms[len(ms) // 2], busy[len(busy) // 2][0], max(x[1] for x in busy)))
+    finally:
+        if locked:
+            subprocess.run(["nvidia-smi", "-rgc"], capture_output=True)
+    lines = ["round,tag,median_ms,sm_mhz,max_temp_c"] + [f"{r},{t},{ms:.1f},{mhz:.0f},{tc:.0f}" for r, t, ms, mhz, tc in rows]
+    (a.out / "bench.csv").write_text("\n".join(lines) + "\n")
+    med = {t: sorted(x[2] for x in rows if x[1] == t)[a.rounds // 2] for t in tags}
+    md = (f"SM clock {'locked at ' + str(a.lock) + ' MHz' if locked else 'not locked (versions alternate)'}, "
+          f"{a.rounds} rounds of {a.n} steps, median of the round medians.\n\n| Version | Step (ms) | Speedup |\n|---|---|---|\n")
+    md += "\n".join(f"| {t} | {med[t]:.1f} | {med[tags[0]] / med[t]:.3f}x |" for t in tags)
+    md += "\n\n| Round | " + " | ".join(tags) + " |\n" + "|---" * (len(tags) + 1) + "|\n"
+    md += "\n".join(f"| {r} | " + " | ".join(f"{x[2]:.1f} ms @ {x[3]:.0f} MHz" for x in rows if x[0] == r) + " |"
+                    for r in range(a.rounds))
+    (a.out / "bench.md").write_text(md + "\n", encoding="utf-8")
+    print(md)
+
+
 def report(a):
     run([sys.executable, HERE / "report.py", a.out, a.tag])
 
@@ -149,11 +198,15 @@ def compare(a):
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("cmd", choices=["setup", "verify", "profile", "nsys", "ncu", "report", "compare"])
+    p.add_argument("cmd", choices=["setup", "verify", "profile", "nsys", "ncu", "report", "compare", "bench"])
     p.add_argument("--out", type=Path, default=HERE / "results")
     p.add_argument("--src", type=Path, default=LLM / "train_gpt2_fp32.cu")
     p.add_argument("--tag", default="baseline")
     p.add_argument("--tags", default="baseline,a1", help="for compare: versions, first one is the reference")
+    p.add_argument("--srcs", default=str(LLM / "train_gpt2_fp32.cu") + ",opt/train_gpt2_fp32_a1.cu",
+                   help="for bench: source of each version in --tags")
+    p.add_argument("--rounds", type=int, default=3)
+    p.add_argument("--lock", type=int, default=585, help="for bench: SM clock to lock (T4 base clock)")
     p.add_argument("-b", type=int, default=4)
     p.add_argument("-t", type=int, default=1024)
     p.add_argument("-n", type=int, default=20)

@@ -168,7 +168,7 @@ if ncu_file.exists():
 
 ![roofline]({tag}_fig4_roofline.png)
 
-Kernel time measured by Nsight Compute ({r.ns.sum() / 1e6:.0f} ms in total; clocks are locked while profiling, so it differs from the step time).
+Kernel time measured by Nsight Compute ({r.ns.sum() / 1e6:.0f} ms in total; kernels run one at a time with replay, so the GPU heats less and clocks higher than in the step timing).
 
 | Operation | Kernel | Time | FLOP/byte | GFLOPS | GB/s | Limit |
 |---|---|---|---|---|---|---|
@@ -180,6 +180,11 @@ Kernel time measured by Nsight Compute ({r.ns.sum() / 1e6:.0f} ms in total; cloc
 step_ms = clean.ms.median()
 overhead = ev.ms.median() / step_ms - 1
 other = share[~share.index.str.startswith("GEMM")].sort_values(ascending=False)
+clock_peak_txt = ""
+if is_t4 and len(busy):
+    eff = 2560 * 2 * busy.mhz.median() / 1e6  # TFLOPS the cores can reach at the clock actually held
+    clock_peak_txt = (f"- The 70 W power cap holds the SM clock at {busy.mhz.median():.0f} MHz, not the 1590 MHz boost, so the reachable "
+                      f"FP32 peak is {eff:.2f} TFLOPS. The fastest GEMM reaches {g.tflops.iloc[-1] / eff:.0%} of it.")
 clock_txt = (f"{busy.mhz.median():.0f} MHz, {busy.watt.median():.0f} W (median under load)" if len(busy) else "not captured")
 md = f"""# A1 profiling summary: {tag}
 
@@ -205,6 +210,7 @@ md = f"""# A1 profiling summary: {tag}
 ![gemm]({tag}_fig2_gemm.png)
 
 - Slowest: `{g.op.iloc[0]}` at {g.tflops.iloc[0]:.2f} TFLOPS. Fastest: `{g.op.iloc[-1]}` at {g.tflops.iloc[-1]:.2f} TFLOPS.
+{clock_peak_txt}
 
 ## Amdahl bound for A4 and A5
 
