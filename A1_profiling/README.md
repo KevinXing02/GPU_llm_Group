@@ -12,7 +12,7 @@ the bottlenecks they do not cover. Baseline: `llm.c-master/train_gpt2_fp32.cu` (
 | S2 Breakdown | Which operations dominate? Is the GPU ever idle? | CUDA events per operation, Nsight Systems timeline | Fig 1 | done on T4 |
 | S3 Limits | How efficient are the GEMMs, and what can A4/A5 gain at most? | TFLOPS per GEMM shape against the T4 peak, Amdahl | Fig 2, Fig 3 | done on T4 |
 | S4 Cause | Is each hot kernel limited by compute or by memory? | Nsight Compute: FLOPs and DRAM bytes per kernel, roofline | Fig 4 | done on T4 |
-| S5 Optimize | Can we speed up what S2 to S4 point to? | one change at a time, each verified as in S1 | `bench.md` (fair), compare table | O1 verified; speedup needs `bench` rerun |
+| S5 Optimize | Can we speed up what S2 to S4 point to? | one change at a time, each verified as in S1 | `bench.md` (fair), compare table | O1 done: 1.084x on T4 |
 | S6 Re-profile | Did it help, and what is the next bottleneck? | same scripts on the A1, A4 and A5 versions | before/after figure | after S5 |
 
 ### Optimizations (S5)
@@ -21,10 +21,11 @@ All in `opt/train_gpt2_fp32_a1.cu`, one change at a time; A4 and A5 can start fr
 
 | Id | Change | Reason (from the profile) | Laptop test | T4 |
 |---|---|---|---|---|
-| O1 | forward GEMMs: hand-written kernel to cuBLAS SGEMM + bias kernel | forward GEMM is 36 % of the step, reaches 18-27 % of the FP32 roof, against 30-38 % for cuBLAS | verified; per shape -3.0 to +2.0 ms, step unchanged | pending |
+| O1 | forward GEMMs: hand-written kernel to cuBLAS SGEMM + bias kernel | forward GEMM is 29 % of GPU time on T4; hand-written kernel reaches 40-69 % of the roof, cuBLAS 46-89 % on the same shapes | verified; step unchanged | verified; **1470 to 1356 ms, 1.084x** (SM clock locked at 585 MHz, 3 alternating rounds, ranges do not overlap) |
 
-Other candidates, to be confirmed or dropped by the T4 profile: attention computes the full T x T scores although half are
-masked, AdamW (memory-bound, already at 84 % of DRAM bandwidth on the laptop, so little to gain).
+Next candidate: attention computes the full T x T scores although half are masked (attention GEMMs + softmax = 17 % of
+the step). Dropped: AdamW (1.4 % of the step, memory-bound) and FP32 GEMM tuning (cuBLAS reaches 92 % of the FP32 peak
+at the 930 MHz the 70 W cap allows).
 
 **Change from the initial plan:** the plan gives A1 only profiling. The topic is "Profiling *and Optimization*", and the
 grading asks for optimizations with measured improvement, so S5 adds FP32 optimizations. A1 does not touch FP16 (A4)
