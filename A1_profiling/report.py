@@ -9,11 +9,9 @@ import numpy as np
 import pandas as pd
 
 out, tag = Path(sys.argv[1]), sys.argv[2]
-BLUE, ORANGE, INK, MUTED, GRID = "#257de0", "#f47230", "#191919", "#666666", "#e6e6e6"
-T4_PEAK = 8.1  # TFLOPS FP32: 2560 cores x 2 FLOP x 1.59 GHz boost
-plt.rcParams.update({"font.size": 10, "text.color": INK, "axes.labelcolor": MUTED, "xtick.color": MUTED,
-                     "ytick.color": INK, "axes.edgecolor": GRID, "axes.spines.top": False, "axes.spines.right": False})
+from report_common import BLUE, GRID, INK, MUTED, ORANGE, T4_PEAK, category, style
 
+style()
 name, B, T, n = (out / f"{tag}_config.txt").read_text().split("\n")[:4]
 clean = pd.read_csv(out / f"{tag}_clean_steps.csv").query("warmup == 0")
 ev = pd.read_csv(out / f"{tag}_events_steps.csv").query("warmup == 0")
@@ -24,25 +22,41 @@ clocks = clocks.apply(pd.to_numeric, errors="coerce")
 busy = clocks[clocks.util > 90]
 
 
-def category(op):
-    if op.startswith("matmul_forward"):
-        return "GEMM: linear forward"
-    if ">sgemm" in op:
-        return "GEMM: linear backward" if op.startswith("matmul") else "GEMM: attention"
-    return {"matmul_backward": "Bias gradient", "attention_forward": "Attention softmax + permute",
-            "attention_backward": "Attention softmax + permute",
-            "layernorm_forward": "LayerNorm", "layernorm_backward": "LayerNorm",
-            "gelu_forward": "GELU", "gelu_backward": "GELU", "residual_forward": "Residual add",
-            "encoder_forward": "Embedding", "encoder_backward": "Embedding",
-            "fused_classifier3": "Softmax + loss", "gpt2_update": "AdamW"}.get(op, "Idle, copies, zero-grad")
-
-
 # median over steps for every operation; shares are relative to the sum, so they add up to 100 %
 med = ops.groupby("op").agg(calls=("calls", "first"), ms=("self_ms", "median"), gflop=("gflop", "first")).reset_index()
 med["cat"] = med.op.map(category)
 cat = med.groupby("cat").ms.sum().sort_values()
 share = cat / cat.sum()
 gemm = share[share.index.str.startswith("GEMM")].sum()
+
+
+def place_labels(ax, items):
+    """Greedy label placement: right, left, above, below; keeps the first spot free of other labels and markers."""
+    fig = ax.figure
+    fig.canvas.draw()
+    ren = fig.canvas.get_renderer()
+    taken = []
+    for _, x, y, size in items:  # marker boxes
+        cx, cy = ax.transData.transform((x, y))
+        r = (size ** 0.5) / 2 * fig.dpi / 72 + 2
+        taken.append((cx - r, cy - r, cx + r, cy + r))
+    pad = 6 * fig.dpi / 72
+    for (text, x, y, size), m in zip(items, list(taken)):
+        r = (m[2] - m[0]) / 2
+        for dx, dy, ha, va in [(r + pad, 0, "left", "center"), (-r - pad, 0, "right", "center"),
+                               (0, r + pad, "center", "bottom"), (0, -r - pad, "center", "top")]:
+            t = ax.annotate(text, (x, y), xytext=(dx * 72 / fig.dpi, dy * 72 / fig.dpi), textcoords="offset points",
+                            ha=ha, va=va, fontsize=8)
+            b = t.get_window_extent(ren)
+            box = (b.x0, b.y0, b.x1, b.y1)
+            if not any(box[0] < o[2] and o[0] < box[2] and box[1] < o[3] and o[1] < box[3] for o in taken if o != m):
+                taken.append(box)
+                break
+            t.remove()
+        else:
+            taken.append(box)
+            ax.annotate(text, (x, y), xytext=(dx * 72 / fig.dpi, dy * 72 / fig.dpi), textcoords="offset points",
+                        ha=ha, va=va, fontsize=8)
 
 
 def barh(ax, labels, values, colors, texts):
@@ -99,6 +113,69 @@ ax.set_ylabel("Whole-step speedup")
 ax.set_title("Speedup available from faster GEMMs alone (Amdahl)", loc="left", fontsize=11)
 fig.savefig(out / f"{tag}_fig3_amdahl.png", dpi=160, bbox_inches="tight")
 
+# Fig 4: roofline from Nsight Compute counters (optional: only if "a1.py ncu" was run)
+PEAKS = {"T4": (8.1, 320), "RTX 5070 Laptop": (18.4, 384)}  # FP32 TFLOPS, DRAM GB/s from the spec sheets
+roof_md = ""
+ncu_file = out / f"{tag}_ncu.csv"
+if ncu_file.exists():
+    k = pd.read_csv(ncu_file, skiprows=[1], thousands=",")
+    stack = k[k.columns[4]].str.findall(r'"<default domain>:([^:]+):')
+    k["op"] = [f"{s[-2]}>{s[-1]}" if s[-1].startswith("sgemm") else s[-1] for s in stack]
+    k["kernel"] = k["Kernel Name"].str.extract(r"^(?:void )?([A-Za-z_0-9:]+)")[0].str.replace("cutlass::Kernel2", "cutlass")
+    k["flop"] = (2 * k["sm__sass_thread_inst_executed_op_ffma_pred_on.sum"] + k["sm__sass_thread_inst_executed_op_fadd_pred_on.sum"]
+                 + k["sm__sass_thread_inst_executed_op_fmul_pred_on.sum"])
+    r = k.groupby(["op", "kernel"]).agg(ns=("gpu__time_duration.sum", "sum"), flop=("flop", "sum"),
+                                       byte=("dram__bytes.sum", "sum"), n=("op", "size")).reset_index()
+    r["ai"] = r.flop / r.byte.clip(lower=1)
+    r["gflops"] = r.flop / r.ns
+    r["gbs"] = r.byte / r.ns
+    r["share"] = r.ns / r.ns.sum()
+    r = r.sort_values("ns", ascending=False)
+    peak = next((v for key, v in PEAKS.items() if key in name), None)
+    fig, ax = plt.subplots(figsize=(8, 5))
+    x = np.logspace(-2, 3, 200)
+    if peak:
+        ax.plot(x, np.minimum(peak[0] * 1e3, peak[1] * x), color=MUTED, lw=1.2)
+        ax.text(0.012, peak[1] * 0.012 * 1.4, f"{peak[1]} GB/s", color=MUTED, rotation=0, fontsize=9)
+        ax.text(400, peak[0] * 1e3 * 1.1, f"{peak[0]} TFLOPS", color=MUTED, ha="right", fontsize=9)
+    # one point per category (as in Fig 1); the table below keeps the per-shape detail
+    k["cat"] = k.op.map(lambda o: category(o.split(" ")[0] if not ">" in o else o))
+    pts = k.groupby("cat").agg(ns=("gpu__time_duration.sum", "sum"), flop=("flop", "sum"), byte=("dram__bytes.sum", "sum"))
+    pts = pts[pts.flop > 0]
+    pts["ai"], pts["gflops"], pts["share"] = pts.flop / pts.byte, pts.flop / pts.ns, pts.ns / pts.ns.sum()
+    pts = pts.sort_values("ai")
+    for c, p in pts.iterrows():
+        ax.scatter(p.ai, p.gflops, s=30 + 900 * p.share, color=BLUE if c.startswith("GEMM") else ORANGE,
+                   edgecolor="white", lw=1.5, zorder=3)
+    ax.set_xscale("log"); ax.set_yscale("log")
+    ax.set_xlim(0.01, 1000)
+    place_labels(ax, [(f"{c} ({p.share:.0%})", p.ai, p.gflops, 30 + 900 * p.share) for c, p in pts.iterrows()])
+    ax.legend(handles=[plt.Line2D([], [], ls="", marker="o", color=c) for c in (BLUE, ORANGE)], labels=["GEMM", "Other"],
+              frameon=False, loc="lower right")
+    ax.grid(color=GRID, lw=0.8, which="major")
+    ax.set_xlabel("Arithmetic intensity (FLOP per DRAM byte)")
+    ax.set_ylabel("Achieved GFLOPS")
+    ax.set_title("Roofline of one training step (marker area = share of time)", loc="left", fontsize=11)
+    fig.savefig(out / f"{tag}_fig4_roofline.png", dpi=160, bbox_inches="tight")
+    top = r.head(10).copy()
+    if peak:
+        top["bound"] = np.where(top.ai < peak[0] * 1e3 / peak[1], "memory", "compute")
+        top["of_roof"] = top.gflops / np.minimum(peak[0] * 1e3, peak[1] * top.ai)
+    rows = "\n".join(f"| `{p.op}` | `{p.kernel}` | {p.share:.1%} | {p.ai:.1f} | {p.gflops:.0f} | {p.gbs:.0f} | "
+                     + (f"{p.bound}, {p.of_roof:.0%} of roof |" if peak else "|") for _, p in top.iterrows())
+    roof_md = f"""
+## Roofline (S4)
+
+![roofline]({tag}_fig4_roofline.png)
+
+Kernel time measured by Nsight Compute ({r.ns.sum() / 1e6:.0f} ms in total; clocks are locked while profiling, so it differs from the step time).
+
+| Operation | Kernel | Time | FLOP/byte | GFLOPS | GB/s | Limit |
+|---|---|---|---|---|---|---|
+{rows}
+"""
+    r.to_csv(out / f"{tag}_roofline_table.csv", index=False)
+
 # Summary
 step_ms = clean.ms.median()
 overhead = ev.ms.median() / step_ms - 1
@@ -136,5 +213,6 @@ md = f"""# A1 profiling summary: {tag}
 - With GEMMs 8x faster (the FP16 to FP32 peak ratio on T4), the step gets at most **{at8:.2f}x** faster.
 - Even with infinitely fast GEMMs the limit is **{bound:.2f}x**. Going beyond it requires faster non-GEMM kernels.
 """
+md += roof_md
 (out / f"{tag}_SUMMARY.md").write_text(md, encoding="utf-8")
 print(md)

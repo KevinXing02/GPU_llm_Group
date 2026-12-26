@@ -11,15 +11,20 @@ the bottlenecks they do not cover. Baseline: `llm.c-master/train_gpt2_fp32.cu` (
 | S1 Baseline | Is the baseline correct, and how fast is it? | compare logits, loss, gradients with PyTorch; median step time after warm-up | `verify.txt`, step time | ready to run |
 | S2 Breakdown | Which operations dominate? Is the GPU ever idle? | CUDA events per operation, Nsight Systems timeline | Fig 1 | ready to run |
 | S3 Limits | How efficient are the GEMMs, and what can A4/A5 gain at most? | TFLOPS per GEMM shape against the T4 peak, Amdahl | Fig 2, Fig 3 | ready to run |
-| S4 Cause | Is each hot kernel limited by compute or by memory? | Nsight Compute if Colab allows its counters; otherwise measured time with counted FLOPs and bytes. Roofline | Fig 4 | after S2 |
-| S5 Optimize | Can we speed up what S2 to S4 point to? | one change at a time, each verified as in S1 | speedup per change | after S4 |
+| S4 Cause | Is each hot kernel limited by compute or by memory? | Nsight Compute: FLOPs and DRAM bytes per kernel, roofline | Fig 4 | ready to run |
+| S5 Optimize | Can we speed up what S2 to S4 point to? | one change at a time, each verified as in S1 | compare table and figure | O1 ready to run |
 | S6 Re-profile | Did it help, and what is the next bottleneck? | same scripts on the A1, A4 and A5 versions | before/after figure | after S5 |
 
-Candidates for S5, to be confirmed or dropped by the measurements:
+### Optimizations (S5)
 
-- the hand-written forward matmul kernel, against cuBLAS
-- AdamW, which reads and writes four full-size parameter arrays
-- the embedding backward and LayerNorm backward, which use atomics
+All in `opt/train_gpt2_fp32_a1.cu`, one change at a time; A4 and A5 can start from this file.
+
+| Id | Change | Reason (from the profile) | Laptop test | T4 |
+|---|---|---|---|---|
+| O1 | forward GEMMs: hand-written kernel to cuBLAS SGEMM + bias kernel | forward GEMM is 36 % of the step, reaches 18-27 % of the FP32 roof, against 30-38 % for cuBLAS | verified; per shape -3.0 to +2.0 ms, step unchanged | pending |
+
+Other candidates, to be confirmed or dropped by the T4 profile: attention computes the full T x T scores although half are
+masked, AdamW (memory-bound, already at 84 % of DRAM bandwidth on the laptop, so little to gain).
 
 **Change from the initial plan:** the plan gives A1 only profiling. The topic is "Profiling *and Optimization*", and the
 grading asks for optimizations with measured improvement, so S5 adds FP32 optimizations. A1 does not touch FP16 (A4)
@@ -35,7 +40,9 @@ python a1.py setup      # TinyShakespeare + GPT-2 weights + PyTorch reference
 python a1.py verify     # must end with "overall okay: 1"
 python a1.py profile    # clean timing, then per-operation timing
 python a1.py nsys       # timeline, open the .nsys-rep file in Nsight Systems
+python a1.py ncu        # Nsight Compute counters for the roofline
 python a1.py report     # figures + <tag>_SUMMARY.md
+python a1.py compare --tags baseline,a1   # before/after
 ```
 
 Results go to `--out` (default `results/`).
@@ -43,8 +50,10 @@ Results go to `--out` (default `results/`).
 ## Profile your own version (A4, A5)
 
 ```
+python a1.py verify  --src path/to/your_train_gpt2.cu --tag a5_fp16
 python a1.py profile --src path/to/your_train_gpt2.cu --tag a5_fp16
-python a1.py report --tag a5_fp16
+python a1.py report  --tag a5_fp16
+python a1.py compare --tags baseline,a1,a5_fp16
 ```
 
 `instrument.py` adds the timers to a copy of your file. It finds functions by their baseline names and prints a warning for
@@ -57,3 +66,4 @@ each one that is missing. Only `cublasSgemm` and `cublasSgemmStridedBatched` are
 - 5 warm-up steps, then the median of 20 steps, on the same batches in the same order.
 - SM clock and power are logged, because throttling changes the achievable peak.
 - Only T4 results count. Other GPUs are for testing the scripts.
+- Run-to-run noise: unchanged code varied by up to 3 ms per category on the laptop, so smaller changes are not claimed.

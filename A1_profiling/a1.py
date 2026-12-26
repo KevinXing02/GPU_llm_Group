@@ -4,7 +4,9 @@
   python a1.py verify                S1  baseline against the PyTorch reference
   python a1.py profile               S2  clean step timing + per-operation GPU time
   python a1.py nsys                  S2  Nsight Systems timeline
-  python a1.py report                S2/S3  figures and SUMMARY.md
+  python a1.py ncu                   S4  Nsight Compute counters for the roofline
+  python a1.py report                S2-S4  figures and SUMMARY.md of one version
+  python a1.py compare               S5/S6  step time and categories of several versions
 
 Common options: --out DIR, --src FILE.cu (profile another version), --tag NAME, -b, -t, -n
 """
@@ -75,11 +77,17 @@ def setup(a):
 
 
 def verify(a):
-    exe = BUILD / f"test_gpt2fp32cu{EXE}"
-    nvcc(LLM / "test_gpt2_fp32.cu", exe)
-    text = run([exe], cwd=LLM, log=a.out / "verify.txt")
+    """Compare --src with the PyTorch reference (logits, loss, all gradients, 10 training losses)."""
+    d = BUILD / a.tag
+    d.mkdir(parents=True, exist_ok=True)
+    test = (LLM / "test_gpt2_fp32.cu").read_text(encoding="utf-8")
+    src = Path(a.src).resolve().as_posix()
+    (d / "test_main.cu").write_text(test.replace('#include "train_gpt2_fp32.cu"', f'#include "{src}"'), encoding="utf-8")
+    exe = d / f"test_gpt2{EXE}"
+    nvcc(d / "test_main.cu", exe)
+    text = run([exe], cwd=LLM, log=a.out / f"{a.tag}_verify.txt")
     if "overall okay: 1" not in text:
-        sys.exit("FAILED: baseline does not match the PyTorch reference")
+        sys.exit(f"FAILED: {a.tag} does not match the PyTorch reference")
 
 
 def profile(a):
@@ -110,16 +118,42 @@ def nsys(a):
          "--force-overwrite", "true", "-o", rep, f"{rep}.nsys-rep"], log=a.out / f"{a.tag}_nsys_stats.txt")
 
 
+NCU_METRICS = ("gpu__time_duration.sum,dram__bytes.sum,"
+               "sm__sass_thread_inst_executed_op_ffma_pred_on.sum,sm__sass_thread_inst_executed_op_fadd_pred_on.sum,"
+               "sm__sass_thread_inst_executed_op_fmul_pred_on.sum,sm__throughput.avg.pct_of_peak_sustained_elapsed,"
+               "gpu__compute_memory_throughput.avg.pct_of_peak_sustained_elapsed")
+
+
+def ncu(a):
+    """Hardware counters of every kernel in one training step: FLOPs and DRAM bytes for the roofline."""
+    exe = build_profiler(a)
+    tool = shutil.which("ncu") or next(iter(sorted(glob.glob("/usr/local/cuda*/bin/ncu"))), None)
+    if not tool:
+        sys.exit("ncu not found")
+    csv = run([tool, "--clock-control", "none", "--nvtx", "--nvtx-include", "last_step/", "--metrics", NCU_METRICS, "--csv", "--page", "raw",
+               exe, "-b", a.b, "-t", a.t, "-n", 1, "-w", 1, "-p", 0, "-o", BUILD / "ncu_run"], cwd=LLM)
+    if "ERR_NVGPUCTRPERM" in csv:
+        sys.exit("ncu has no permission for GPU performance counters on this machine")
+    rows = [l for l in csv.splitlines() if l.startswith('"')]
+    (a.out / f"{a.tag}_ncu.csv").write_text("\n".join(rows) + "\n", encoding="utf-8")
+    print(f"{len(rows) - 2} kernels written to {a.tag}_ncu.csv")
+
+
 def report(a):
     run([sys.executable, HERE / "report.py", a.out, a.tag])
 
 
+def compare(a):
+    run([sys.executable, HERE / "compare.py", a.out, a.tags])
+
+
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("cmd", choices=["setup", "verify", "profile", "nsys", "report"])
+    p.add_argument("cmd", choices=["setup", "verify", "profile", "nsys", "ncu", "report", "compare"])
     p.add_argument("--out", type=Path, default=HERE / "results")
     p.add_argument("--src", type=Path, default=LLM / "train_gpt2_fp32.cu")
     p.add_argument("--tag", default="baseline")
+    p.add_argument("--tags", default="baseline,a1", help="for compare: versions, first one is the reference")
     p.add_argument("-b", type=int, default=4)
     p.add_argument("-t", type=int, default=1024)
     p.add_argument("-n", type=int, default=20)

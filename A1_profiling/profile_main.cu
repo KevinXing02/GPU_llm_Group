@@ -45,7 +45,7 @@ int main(int argc, char* argv[]) {
         cudaCheck(cudaDeviceSynchronize());
         clock_gettime(CLOCK_MONOTONIC, &t0);
         {
-            PROF_SCOPE("step");
+            PROF_SCOPE(step == warmup + steps - 1 ? "last_step" : "step"); // ncu profiles only last_step
             gpt2_forward(&model, loader.inputs, loader.targets, B, T);
             gpt2_zero_grad(&model);
             gpt2_backward(&model);
