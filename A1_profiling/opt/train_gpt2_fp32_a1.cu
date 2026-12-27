@@ -756,6 +756,11 @@ void matmul_forward(float* out,
 #ifndef ATT_BLOCK
 #define ATT_BLOCK 128
 #endif
+// block size of the GEMMs with the narrow head dimension (att V, att^T dY, dpreatt K, dpreatt^T Q): their output is
+// only HS = 64 wide, so small blocks leave too few thread blocks per launch to fill the GPU
+#ifndef ATT_BLOCK_PV
+#define ATT_BLOCK_PV ATT_BLOCK
+#endif
 #ifdef PROF_SCOPE
 #define SGEMM_BATCHED_RAW prof_raw_sgemm_batched   // the group is timed as one scope, not per block
 #else
@@ -770,7 +775,7 @@ enum CausalGemm {
 // X, out and Y of SCORES: batch x (T, HS) row-major. Y = P of ROWS / COLS and S: batch x (T, T) row-major.
 void causal_gemm(CausalGemm kind, const float* X, const float* Y, float* out, int T, int HS, int batch) {
     const float one = 1.0f, zero = 0.0f;
-    const int blk = ATT_BLOCK;  // 0 turns O2 off: one full GEMM as in the baseline
+    const int blk = kind == CAUSAL_SCORES ? ATT_BLOCK : ATT_BLOCK_PV;  // 0 turns O2 off: one full GEMM as in the baseline
     const int bs = (blk > 0 && T % (blk > 0 ? blk : 1) == 0) ? blk : T;
     const int nb = T / bs;
     const long long sTH = (long long)T * HS, sTT = (long long)T * T;

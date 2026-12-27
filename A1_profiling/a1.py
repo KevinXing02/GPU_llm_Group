@@ -204,7 +204,7 @@ def bench(a):
         if locked:
             subprocess.run(["nvidia-smi", "-rgc"], capture_output=True)
     lines = ["round,tag,median_ms,sm_mhz,max_temp_c"] + [f"{r},{t},{ms:.1f},{mhz:.0f},{tc:.0f}" for r, t, ms, mhz, tc in rows]
-    (a.out / "bench.csv").write_text("\n".join(lines) + "\n")
+    (a.out / f"{a.name}.csv").write_text("\n".join(lines) + "\n")
     med = {t: sorted(x[2] for x in rows if x[1] == t)[a.rounds // 2] for t in tags}
     md = (f"SM clock {'locked at ' + str(a.lock) + ' MHz' if locked else 'not locked (versions alternate)'}, "
           f"{a.rounds} rounds of {a.n} steps, median of the round medians.\n\n| Version | Step (ms) | Speedup |\n|---|---|---|\n")
@@ -212,7 +212,7 @@ def bench(a):
     md += "\n\n| Round | " + " | ".join(tags) + " |\n" + "|---" * (len(tags) + 1) + "|\n"
     md += "\n".join(f"| {r} | " + " | ".join(f"{x[2]:.1f} ms @ {x[3]:.0f} MHz" for x in rows if x[0] == r) + " |"
                     for r in range(a.rounds))
-    (a.out / "bench.md").write_text(md + "\n", encoding="utf-8")
+    (a.out / f"{a.name}.md").write_text(md + "\n", encoding="utf-8")
     print(md)
 
 
@@ -234,6 +234,7 @@ if __name__ == "__main__":
     p.add_argument("--srcs", default=str(LLM / "train_gpt2_fp32.cu") + ",opt/train_gpt2_fp32_a1.cu",
                    help="for bench: source of each version in --tags; path@ATT_BLOCK=0 adds -D macros to one version")
     p.add_argument("--rounds", type=int, default=3)
+    p.add_argument("--name", default="bench", help="for bench: name of the result files")
     p.add_argument("--define", default="", help="comma-separated -D macros for nvcc, e.g. ATT_BLOCK=16")
     p.add_argument("--lock", type=int, default=585, help="for bench: SM clock to lock (T4 base clock)")
     p.add_argument("-b", type=int, default=4)
