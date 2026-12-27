@@ -22,6 +22,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 LLM = HERE.parent / "llm.c-master"
 BUILD = HERE / "build"
+DEFINES = []  # extra -D macros for nvcc, from --define
 WIN = os.name == "nt"
 EXE = ".exe" if WIN else ""
 
@@ -56,7 +57,7 @@ def nvcc(src, exe):
         cmd += ["-std=c++20", "-Xcompiler", "/EHsc /W0 /nologo /Ox /Zc:preprocessor", f"-I{LLM / 'dev'}"]
     else:
         cmd += ["-std=c++17"]
-    run(cmd + [src, "-lcublas", "-o", exe])
+    run(cmd + [f"-D{d}" for d in DEFINES] + [src, "-lcublas", "-o", exe])
 
 
 def build_profiler(a):
@@ -122,7 +123,11 @@ def nsys(a):
 NCU_METRICS = ("gpu__time_duration.sum,dram__bytes.sum,"
                "sm__sass_thread_inst_executed_op_ffma_pred_on.sum,sm__sass_thread_inst_executed_op_fadd_pred_on.sum,"
                "sm__sass_thread_inst_executed_op_fmul_pred_on.sum,sm__throughput.avg.pct_of_peak_sustained_elapsed,"
-               "gpu__compute_memory_throughput.avg.pct_of_peak_sustained_elapsed")
+               "gpu__compute_memory_throughput.avg.pct_of_peak_sustained_elapsed,"
+               # L3/L6 triage: occupancy, registers, coalescing (sectors per load request) and divergence
+               "launch__registers_per_thread,launch__block_size,sm__maximum_warps_per_active_cycle_pct,"
+               "sm__warps_active.avg.pct_of_peak_sustained_active,l1tex__t_sectors_pipe_lsu_mem_global_op_ld.sum,"
+               "l1tex__t_requests_pipe_lsu_mem_global_op_ld.sum,smsp__thread_inst_executed_per_inst_executed.ratio")
 
 
 def ncu(a):
@@ -147,10 +152,13 @@ def bench(a):
     The SM clock is locked when the driver allows it, and the versions alternate for several rounds."""
     tags, srcs = a.tags.split(","), a.srcs.split(",")
     assert len(tags) == len(srcs), "--tags and --srcs need the same number of entries"
-    exes = {}
+    exes, common = {}, list(DEFINES)
     for t, s in zip(tags, srcs):
+        s, _, defs = s.partition("@")  # path@A=1+B=2: macros for this version only
+        DEFINES[:] = common + [d for d in defs.split("+") if d]
         a.tag, a.src = t, (HERE / s if not Path(s).is_absolute() else Path(s))
         exes[t] = build_profiler(a)
+    DEFINES[:] = common
     lock = subprocess.run(["nvidia-smi", "-lgc", f"{a.lock},{a.lock}"], capture_output=True, text=True)
     locked = lock.returncode == 0 and "not" not in lock.stdout.lower()
     print("clock lock:", f"{a.lock} MHz" if locked else "not allowed, relying on alternation", flush=True)
@@ -204,8 +212,9 @@ if __name__ == "__main__":
     p.add_argument("--tag", default="baseline")
     p.add_argument("--tags", default="baseline,a1", help="for compare: versions, first one is the reference")
     p.add_argument("--srcs", default=str(LLM / "train_gpt2_fp32.cu") + ",opt/train_gpt2_fp32_a1.cu",
-                   help="for bench: source of each version in --tags")
+                   help="for bench: source of each version in --tags; path@ATT_BLOCK=0 adds -D macros to one version")
     p.add_argument("--rounds", type=int, default=3)
+    p.add_argument("--define", default="", help="comma-separated -D macros for nvcc, e.g. ATT_BLOCK=16")
     p.add_argument("--lock", type=int, default=585, help="for bench: SM clock to lock (T4 base clock)")
     p.add_argument("-b", type=int, default=4)
     p.add_argument("-t", type=int, default=1024)
@@ -213,4 +222,5 @@ if __name__ == "__main__":
     args = p.parse_args()
     args.out = args.out.resolve()
     args.out.mkdir(parents=True, exist_ok=True)
+    DEFINES.extend(d for d in args.define.split(",") if d)
     globals()[args.cmd](args)

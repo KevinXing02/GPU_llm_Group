@@ -748,6 +748,50 @@ void matmul_forward(float* out,
     }
 }
 
+// A1-O2: causal block skipping. The attention matrix (T x T per head) is lower triangular: att and dpreatt are
+// zero above the diagonal and the softmax kernels never read preatt or datt there. The full batched GEMMs spend
+// about half their FLOPs on these zeros. Here T is cut into nb blocks of ATT_BLOCK rows and each GEMM only runs
+// the blocks on or below the diagonal: nb(nb+1)/2 of nb^2 blocks, 56 % of the work for T = 1024, ATT_BLOCK = 128.
+// Entries above the diagonal inside a diagonal block are still computed or read, exactly as in the full GEMM.
+#ifndef ATT_BLOCK
+#define ATT_BLOCK 128
+#endif
+#ifdef PROF_SCOPE
+#define SGEMM_BATCHED_RAW prof_raw_sgemm_batched   // the group is timed as one scope, not per block
+#else
+#define SGEMM_BATCHED_RAW cublasSgemmStridedBatched
+#define PROF_SCOPE(...)
+#endif
+enum CausalGemm {
+    CAUSAL_SCORES,  // S[t][s] = Y[t] . X[s], only s <= t is needed       (Q K^T, dY V^T)
+    CAUSAL_ROWS,    // out[t] = sum over s <= t of P[t][s] X[s]          (att V, dpreatt K)
+    CAUSAL_COLS     // out[s] = sum over t >= s of P[t][s] X[t]          (att^T dY, dpreatt^T Q)
+};
+// X, out and Y of SCORES: batch x (T, HS) row-major. Y = P of ROWS / COLS and S: batch x (T, T) row-major.
+void causal_gemm(CausalGemm kind, const float* X, const float* Y, float* out, int T, int HS, int batch) {
+    const float one = 1.0f, zero = 0.0f;
+    const int blk = ATT_BLOCK;  // 0 turns O2 off: one full GEMM as in the baseline
+    const int bs = (blk > 0 && T % blk == 0) ? blk : T;
+    const int nb = T / bs;
+    const long long sTH = (long long)T * HS, sTT = (long long)T * T;
+    const double flops = 2.0 * HS * bs * bs * batch * nb * (nb + 1) / 2;
+    PROF_SCOPE(std::string("sgemm causal ") + (kind == CAUSAL_SCORES ? prof_dims(T, T, HS) : prof_dims(HS, T, T)), flops);
+    for (int r = 0; r < nb; r++) {
+        const int r0 = r * bs;
+        if (kind == CAUSAL_SCORES) {        // rows r0..r0+bs of S, columns 0..r0+bs
+            cublasCheck(SGEMM_BATCHED_RAW(cublas_handle, CUBLAS_OP_T, CUBLAS_OP_N, r0 + bs, bs, HS, &one,
+                        X, HS, sTH, Y + (long long)r0 * HS, HS, sTH, &zero, out + (long long)r0 * T, T, sTT, batch));
+        } else if (kind == CAUSAL_ROWS) {   // X = A (HS x T col-major), Y = P: rows r0.. of out, inner dim 0..r0+bs
+            cublasCheck(SGEMM_BATCHED_RAW(cublas_handle, CUBLAS_OP_N, CUBLAS_OP_N, HS, bs, r0 + bs, &one,
+                        X, HS, sTH, Y + (long long)r0 * T, T, sTT, &zero, out + (long long)r0 * HS, HS, sTH, batch));
+        } else {                            // X = A, Y = P: rows r0.. of out, inner dim r0..T
+            cublasCheck(SGEMM_BATCHED_RAW(cublas_handle, CUBLAS_OP_N, CUBLAS_OP_T, HS, bs, T - r0, &one,
+                        X + (long long)r0 * HS, HS, sTH, Y + (long long)r0 * T + r0, T, sTT, &zero,
+                        out + (long long)r0 * HS, HS, sTH, batch));
+        }
+    }
+}
+
 void attention_forward(float* out, float* qkvr, float* att,
                        float* inp,
                        int B, int T, int C, int NH) {
@@ -772,10 +816,8 @@ void attention_forward(float* out, float* qkvr, float* att,
     cudaCheck(cudaGetLastError());
 
     // batched matrix multiply with cuBLAS
-    const float alpha = 1.0f;
-    const float beta = 0.0f;
     float* preatt = inp;
-    cublasCheck(cublasSgemmStridedBatched(cublas_handle, CUBLAS_OP_T, CUBLAS_OP_N, T, T, HS, &alpha, k, HS, T * HS, q, HS, T * HS, &beta, preatt, T, T * T, B * NH));
+    causal_gemm(CAUSAL_SCORES, k, q, preatt, T, HS, B * NH);   // A1-O2
 
     // multiply all elements of preatt elementwise by scale
     float scale = 1.0 / sqrtf(HS);
@@ -786,7 +828,7 @@ void attention_forward(float* out, float* qkvr, float* att,
     // new approach: first cuBLAS another batched matmul
     float* vaccum = inp;
     // y = att @ v # (B, nh, T, T) @ (B, nh, T, hs) -> (B, nh, T, hs)
-    cublasCheck(cublasSgemmStridedBatched(cublas_handle, CUBLAS_OP_N, CUBLAS_OP_N, HS, T, T, &alpha, v, HS, T * HS, att, T, T * T, &beta, vaccum, HS, T * HS, B * NH));
+    causal_gemm(CAUSAL_ROWS, v, att, vaccum, T, HS, B * NH);   // A1-O2
 
     // now unpermute
     // y = y.transpose(1, 2).contiguous().view(B, T, C) # re-assemble all head outputs side by side
@@ -853,8 +895,6 @@ void attention_backward(float* dinp, float* dqkvr, float* dpreatt, float* datt, 
                         int B, int T, int C, int NH) {
     const int block_size = 256;
     int HS = C / NH; // head size
-    const float one = 1.0f;
-    const float zero = 0.0f; // note beta = 1.0f so that we accumulate gradients (+=)
     // unpack convenience pointers into q, k, v
     const float *q, *k, *v;
     q = qkvr + 0 * B * T * C;
@@ -869,18 +909,18 @@ void attention_backward(float* dinp, float* dqkvr, float* dpreatt, float* datt, 
     unpermute_kernel_backward<<<num_blocks, block_size>>>(scratch, dout, B, T, NH, HS);
     cudaCheck(cudaGetLastError());
     // backward into datt
-    cublasCheck(cublasSgemmStridedBatched(cublas_handle, CUBLAS_OP_T, CUBLAS_OP_N, T, T, HS, &one, v, HS, T * HS, scratch, HS, T * HS, &zero, datt, T, T * T, B * NH));
+    causal_gemm(CAUSAL_SCORES, v, scratch, datt, T, HS, B * NH);   // A1-O2
     // backward into dv
-    cublasCheck(cublasSgemmStridedBatched(cublas_handle, CUBLAS_OP_N, CUBLAS_OP_T, HS, T, T, &one, scratch, HS, T * HS, att, T, T * T, &zero, dv, HS, T * HS, B * NH));
+    causal_gemm(CAUSAL_COLS, scratch, att, dv, T, HS, B * NH);   // A1-O2
     // backward into preatt
     int hs = C / NH; // head size
     float scale = 1.0f / sqrtf(hs);
     softmax_autoregressive_backward_kernel<<<dim3(T / 4, B * NH), 256>>>(dpreatt, datt, att, B, T, C, scale);
     cudaCheck(cudaGetLastError());
     // backward into q
-    cublasCheck(cublasSgemmStridedBatched(cublas_handle, CUBLAS_OP_N, CUBLAS_OP_N, HS, T, T, &one, k, HS, T * HS, dpreatt, T, T * T, &zero, dq, HS, T * HS, B * NH));
+    causal_gemm(CAUSAL_ROWS, k, dpreatt, dq, T, HS, B * NH);   // A1-O2
     // backward into k
-    cublasCheck(cublasSgemmStridedBatched(cublas_handle, CUBLAS_OP_N, CUBLAS_OP_T, HS, T, T, &one, q, HS, T * HS, dpreatt, T, T * T, &zero, dk, HS, T * HS, B * NH));
+    causal_gemm(CAUSAL_COLS, q, dpreatt, dk, T, HS, B * NH);   // A1-O2
     // backward into inp
     num_blocks = CEIL_DIV(B * NH * T * HS, block_size);
     permute_kernel_backward<<<num_blocks, block_size>>>(dinp, dq, dk, dv, B, T, NH, HS);

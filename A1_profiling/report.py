@@ -176,6 +176,68 @@ Kernel time measured by Nsight Compute ({r.ns.sum() / 1e6:.0f} ms in total; kern
 """
     r.to_csv(out / f"{tag}_roofline_table.csv", index=False)
 
+    # S4+ triage (L3, L6): which limiter each top kernel hits, and the occupancy / coalescing / divergence behind it
+    SOL_C, SOL_M = "sm__throughput.avg.pct_of_peak_sustained_elapsed", "gpu__compute_memory_throughput.avg.pct_of_peak_sustained_elapsed"
+    TRI = {"regs": "launch__registers_per_thread", "occ_th": "sm__maximum_warps_per_active_cycle_pct",
+           "occ": "sm__warps_active.avg.pct_of_peak_sustained_active", "thr": "smsp__thread_inst_executed_per_inst_executed.ratio",
+           "sol_c": SOL_C, "sol_m": SOL_M}
+    if all(c in k.columns for c in TRI.values()):
+        t = k.rename(columns={v: n for n, v in TRI.items()})
+        t["w"] = t["gpu__time_duration.sum"]
+        t["sec"] = t["l1tex__t_sectors_pipe_lsu_mem_global_op_ld.sum"]
+        t["req"] = t["l1tex__t_requests_pipe_lsu_mem_global_op_ld.sum"]
+        wavg = lambda df, c: (df[c] * df.w).sum() / df.w.sum()  # time-weighted mean over the calls of one kernel
+        d = pd.DataFrame([{"op": op, "kernel": kn, "share": grp.w.sum() / t.w.sum(), "regs": grp.regs.max(),
+                           "block": grp["launch__block_size"].max(), **{c: wavg(grp, c) for c in ("occ_th", "occ", "thr", "sol_c", "sol_m")},
+                           "spr": grp.sec.sum() / max(grp.req.sum(), 1),
+                           "dram": grp["dram__bytes.sum"].sum() / grp.w.sum() / peak[1] * 100 if peak else np.nan}
+                          for (op, kn), grp in t.groupby(["op", "kernel"])]).sort_values("share", ascending=False).head(10)
+        # Nsight triage: a unit above 60 % of its peak is the limiter; both below means latency (too few warps, stalls)
+        # the memory figure is the busiest of L1/shared, L2 and DRAM: the DRAM share tells which level it is
+        mem = np.where(d.dram >= 60, "DRAM", "on-chip memory")
+        d["limit"] = np.where(d[["sol_c", "sol_m"]].max(axis=1) >= 60, np.where(d.sol_c >= d.sol_m, "compute", mem), "latency")
+        d.to_csv(out / f"{tag}_triage.csv", index=False)
+        trows = "\n".join(f"| `{p.op}` | `{p.kernel}` | {p.share:.1%} | {p.sol_c:.0f} / {p.sol_m:.0f} / {p.dram:.0f} | **{p.limit}** | "
+                          f"{p.regs:.0f} x {p.block:.0f} | {p.occ_th:.0f} / {p.occ:.0f} | {p.spr:.1f} | {p.thr:.1f} |"
+                          for _, p in d.iterrows())
+        lat = d[d.limit == "latency"]
+        roof_md += f"""
+## Kernel triage (S4+)
+
+Nsight Compute speed-of-light check of the 10 longest kernels. A unit above 60 % of its peak limits the kernel. With both SM and memory below 60 %, the kernel is latency-bound. Memory is the busiest of L1/shared, L2 and DRAM; DRAM is shown on its own.
+
+| Operation | Kernel | Time | SM / memory / DRAM (% of peak) | Limit | Registers x threads | Occupancy, max / achieved (%) | Sectors per load | Active threads per warp |
+|---|---|---|---|---|---|---|---|---|
+{trows}
+
+- A coalesced warp load needs 4 sectors (128 bytes) for `float` and 16 for `float4`. More means scattered access.
+- Without divergence, a warp has 32 active threads.
+- Latency-bound kernels in the top 10: {len(lat)}, together {lat.share.sum():.1%} of kernel time.
+"""
+
+# Launch gaps (L6): idle GPU time between the kernels of the last step, the most a CUDA Graph could remove
+gap_md = ""
+db = out / f"{tag}_nsys.sqlite"
+if db.exists():
+    import sqlite3
+    con = sqlite3.connect(db)
+    s0, s1 = con.execute("SELECT start, end FROM NVTX_EVENTS WHERE text = 'last_step'").fetchone()
+    # kernels belong to the step whose CPU range launched them: the GPU runs behind the CPU
+    kt = np.array(con.execute("SELECT k.start, k.end FROM CUPTI_ACTIVITY_KIND_KERNEL k JOIN CUPTI_ACTIVITY_KIND_RUNTIME r "
+                              "ON k.correlationId = r.correlationId WHERE r.start >= ? AND r.start < ? ORDER BY k.start",
+                              (s0, s1)).fetchall(), dtype=float)
+    span, kern_ms = (kt[-1, 1] - kt[0, 0]) / 1e6, (kt[:, 1] - kt[:, 0]).sum() / 1e6
+    gaps = np.clip(kt[1:, 0] - kt[:-1, 1], 0, None) / 1e3
+    gap_md = f"""
+## Launch gaps (S4+)
+
+From the Nsight Systems timeline of the last step:
+
+- {len(kt)} kernels run in {span:.1f} ms, and the GPU computes for {kern_ms:.1f} ms of it.
+- It is idle for **{1 - kern_ms / span:.1%}** of the step. The median gap between two kernels is {np.median(gaps):.1f} us.
+- A CUDA Graph removes launch gaps but not kernel time, so it can save at most {span - kern_ms:.1f} ms per step.
+"""
+
 # Summary
 step_ms = clean.ms.median()
 overhead = ev.ms.median() / step_ms - 1
@@ -219,6 +281,6 @@ md = f"""# A1 profiling summary: {tag}
 - With GEMMs 8x faster (the FP16 to FP32 peak ratio on T4), the step gets at most **{at8:.2f}x** faster.
 - Even with infinitely fast GEMMs the limit is **{bound:.2f}x**. Going beyond it requires faster non-GEMM kernels.
 """
-md += roof_md
+md += roof_md + gap_md
 (out / f"{tag}_SUMMARY.md").write_text(md, encoding="utf-8")
 print(md)

@@ -86,6 +86,12 @@ static cublasStatus_t prof_sgemm_batched(cublasHandle_t h, cublasOperation_t ta,
     PROF_SCOPE("sgemm " + prof_dims(m, n, k), 2.0 * m * n * k * batch);
     return cublasSgemmStridedBatched(h, ta, tb, m, n, k, al, A, lda, sa, B, ldb, sb, be, C, ldc, sc, batch);
 }
+// the real call, for code that times a group of GEMMs under one scope of its own
+static cublasStatus_t prof_raw_sgemm_batched(cublasHandle_t h, cublasOperation_t ta, cublasOperation_t tb, int m, int n, int k,
+        const float* al, const float* A, int lda, long long sa, const float* B, int ldb, long long sb,
+        const float* be, float* C, int ldc, long long sc, int batch) {
+    return cublasSgemmStridedBatched(h, ta, tb, m, n, k, al, A, lda, sa, B, ldb, sb, be, C, ldc, sc, batch);
+}
 #undef cublasSgemm
 #undef cublasSgemmStridedBatched
 #define cublasSgemm prof_sgemm

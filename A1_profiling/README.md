@@ -12,7 +12,8 @@ the bottlenecks they do not cover. Baseline: `llm.c-master/train_gpt2_fp32.cu` (
 | S2 Breakdown | Which operations dominate? Is the GPU ever idle? | CUDA events per operation, Nsight Systems timeline | Fig 1 | done on T4 |
 | S3 Limits | How efficient are the GEMMs, and what can A4/A5 gain at most? | TFLOPS per GEMM shape against the T4 peak, Amdahl | Fig 2, Fig 3 | done on T4 |
 | S4 Cause | Is each hot kernel limited by compute or by memory? | Nsight Compute: FLOPs and DRAM bytes per kernel, roofline | Fig 4 | done on T4 |
-| S5 Optimize | Can we speed up what S2 to S4 point to? | one change at a time, each verified as in S1 | `bench.md` (fair), compare table | O1 done: 1.084x on T4 |
+| S4+ Triage | Why: occupancy, coalescing, divergence? Is the GPU idle between kernels? | Nsight Compute speed-of-light, occupancy, sectors per request; launch gaps from the Nsight Systems timeline | triage table, gaps | ready, T4 run pending |
+| S5 Optimize | Can we speed up what S2 to S4 point to? | one change at a time, each verified as in S1 | `bench.md` (fair), compare table | O1 done: 1.084x on T4; O2 verified, T4 run pending |
 | S6 Re-profile | Did it help, and what is the next bottleneck? | same scripts on the A1, A4 and A5 versions | before/after figure | after S5 |
 
 ### Optimizations (S5)
@@ -22,9 +23,10 @@ All in `opt/train_gpt2_fp32_a1.cu`, one change at a time; A4 and A5 can start fr
 | Id | Change | Reason (from the profile) | Laptop test | T4 |
 |---|---|---|---|---|
 | O1 | forward GEMMs: hand-written kernel to cuBLAS SGEMM + bias kernel | forward GEMM is 29 % of GPU time on T4; hand-written kernel reaches 40-69 % of the roof, cuBLAS 46-89 % on the same shapes | verified; step unchanged | verified; **1470 to 1356 ms, 1.084x** (SM clock locked at 585 MHz, 3 alternating rounds, ranges do not overlap) |
+| O2 | attention GEMMs only on the blocks at or below the diagonal (8 row blocks of 128) | the causal mask makes half of every T x T attention matrix zero, yet 6 batched GEMMs per layer computed it in full (17 % of the step) | verified with 4 blocks at T = 64; about 6 % faster than O1 | pending |
+| O3 | CUDA Graph for the whole step: decided by measurement | about 1000 launches per step; a graph only removes the idle gaps between kernels | 1.7 % idle | pending |
 
-Next candidate: attention computes the full T x T scores although half are masked (attention GEMMs + softmax = 17 % of
-the step). Dropped: AdamW (1.4 % of the step, memory-bound) and FP32 GEMM tuning (cuBLAS reaches 92 % of the FP32 peak
+Dropped: AdamW (1.4 % of the step, memory-bound) and FP32 GEMM tuning (cuBLAS reaches 92 % of the FP32 peak
 at the 930 MHz the 70 W cap allows).
 
 **Change from the initial plan:** the plan gives A1 only profiling. The topic is "Profiling *and Optimization*", and the
