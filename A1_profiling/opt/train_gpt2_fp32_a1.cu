@@ -751,15 +751,21 @@ void matmul_forward(float* out,
 // A1-O2: causal block skipping. The attention matrix (T x T per head) is lower triangular: att and dpreatt are
 // zero above the diagonal and the softmax kernels never read preatt or datt there. The full batched GEMMs spend
 // about half their FLOPs on these zeros. Here T is cut into nb blocks of ATT_BLOCK rows and each GEMM only runs
-// the blocks on or below the diagonal: nb(nb+1)/2 of nb^2 blocks, 56 % of the work for T = 1024, ATT_BLOCK = 128.
+// the blocks on or below the diagonal: nb(nb+1)/2 of nb^2 blocks, 56 % of the work for T = 1024 and 128 rows per
+// block, 62 % for 256 rows.
 // Entries above the diagonal inside a diagonal block are still computed or read, exactly as in the full GEMM.
 #ifndef ATT_BLOCK
 #define ATT_BLOCK 128
 #endif
 // block size of the GEMMs with the narrow head dimension (att V, att^T dY, dpreatt K, dpreatt^T Q): their output is
-// only HS = 64 wide, so small blocks leave too few thread blocks per launch to fill the GPU
+// only HS = 64 wide, so small blocks leave too few thread blocks per launch to fill the GPU.
+// T4 sweep (O1+O2 step, clock locked): 128 rows 1383 ms, 256 rows 1372 ms, 512 rows 1390 ms
 #ifndef ATT_BLOCK_PV
-#define ATT_BLOCK_PV ATT_BLOCK
+#if ATT_BLOCK == 0
+#define ATT_BLOCK_PV 0
+#else
+#define ATT_BLOCK_PV 256
+#endif
 #endif
 #ifdef PROF_SCOPE
 #define SGEMM_BATCHED_RAW prof_raw_sgemm_batched   // the group is timed as one scope, not per block
