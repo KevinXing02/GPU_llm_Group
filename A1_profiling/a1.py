@@ -72,7 +72,27 @@ def build_profiler(a):
     return exe
 
 
+SHAKESPEARE_SHA256 = "86c4e6aa9db7c042ec79f339dcb96d42b0075e16b8fc2e86bf0ca57e2dc565ed"
+SHAKESPEARE_URLS = ["https://raw.githubusercontent.com/karpathy/char-rnn/master/data/tinyshakespeare/input.txt",
+                    "https://storage.googleapis.com/download.tensorflow.org/data/shakespeare.txt"]  # same file
+
+
 def setup(a):
+    # llm.c saves whatever the server returns (a rate-limit page included) and then never downloads again
+    import hashlib
+    import urllib.request
+    txt = LLM / "dev/data/tinyshakespeare/tiny_shakespeare.txt"
+    txt.parent.mkdir(parents=True, exist_ok=True)
+    ok = lambda: txt.exists() and hashlib.sha256(txt.read_bytes()).hexdigest() == SHAKESPEARE_SHA256
+    for url in SHAKESPEARE_URLS:
+        if ok():
+            break
+        try:
+            txt.write_bytes(urllib.request.urlopen(url, timeout=60).read())
+        except OSError as e:
+            print(f"download failed: {url}: {e}")
+    if not ok():
+        sys.exit("TinyShakespeare could not be downloaded intact")
     run([sys.executable, "dev/data/tinyshakespeare.py"], cwd=LLM)
     # one PyTorch step writes gpt2_124M.bin, the tokenizer and the reference logits/loss/gradients
     run([sys.executable, "train_gpt2.py", "--num_iterations=1"], cwd=LLM)

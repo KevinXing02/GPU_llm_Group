@@ -771,7 +771,7 @@ enum CausalGemm {
 void causal_gemm(CausalGemm kind, const float* X, const float* Y, float* out, int T, int HS, int batch) {
     const float one = 1.0f, zero = 0.0f;
     const int blk = ATT_BLOCK;  // 0 turns O2 off: one full GEMM as in the baseline
-    const int bs = (blk > 0 && T % blk == 0) ? blk : T;
+    const int bs = (blk > 0 && T % (blk > 0 ? blk : 1) == 0) ? blk : T;
     const int nb = T / bs;
     const long long sTH = (long long)T * HS, sTT = (long long)T * T;
     const double flops = 2.0 * HS * bs * bs * batch * nb * (nb + 1) / 2;
