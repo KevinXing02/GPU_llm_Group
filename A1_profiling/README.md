@@ -14,7 +14,7 @@ the bottlenecks they do not cover. Baseline: `llm.c-master/train_gpt2_fp32.cu` (
 | S4 Cause | Is each hot kernel limited by compute or by memory? | Nsight Compute: FLOPs and DRAM bytes per kernel, roofline | Fig 4 | done on T4 |
 | S4+ Triage | Why: occupancy, coalescing, divergence? Is the GPU idle between kernels? | Nsight Compute speed-of-light, occupancy, sectors per request; launch gaps from the Nsight Systems timeline | triage table, gaps | done on T4 |
 | S5 Optimize | Can we speed up what S2 to S4 point to? | one change at a time, each verified as in S1 | `bench.md` (fair), compare table | done: O1 + O2 about 1.09x on T4 |
-| S6 Re-profile | Did it help, and what is the next bottleneck? | same scripts on the A1, A4 and A5 versions | `A1_SUMMARY.md` | A1 done; A4, A5 next |
+| S6 Re-profile | Did it help, and what is the next bottleneck? | same scripts on the A1, A4 and A5 versions | `A1_Report.ipynb` | A1 done; A4, A5 next |
 
 ### Optimizations (S5)
 
