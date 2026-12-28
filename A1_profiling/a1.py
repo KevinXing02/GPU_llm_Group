@@ -185,7 +185,7 @@ def bench(a):
     rows = []
     try:
         for r in range(a.rounds):
-            for t in tags:
+            for t in tags[r % len(tags):] + tags[:r % len(tags)]:  # rotate the order so no version always runs first
                 pre = BUILD / f"bench_{t}_{r}"
                 with open(f"{pre}_clocks.csv", "w") as f:
                     mon = subprocess.Popen(["nvidia-smi", "--query-gpu=clocks.sm,temperature.gpu,utilization.gpu",
@@ -210,8 +210,8 @@ def bench(a):
           f"{a.rounds} rounds of {a.n} steps, median of the round medians.\n\n| Version | Step (ms) | Speedup |\n|---|---|---|\n")
     md += "\n".join(f"| {t} | {med[t]:.1f} | {med[tags[0]] / med[t]:.3f}x |" for t in tags)
     md += "\n\n| Round | " + " | ".join(tags) + " |\n" + "|---" * (len(tags) + 1) + "|\n"
-    md += "\n".join(f"| {r} | " + " | ".join(f"{x[2]:.1f} ms @ {x[3]:.0f} MHz" for x in rows if x[0] == r) + " |"
-                    for r in range(a.rounds))
+    cell = {(x[0], x[1]): f"{x[2]:.1f} ms @ {x[3]:.0f} MHz" for x in rows}
+    md += "\n".join(f"| {r} | " + " | ".join(cell[r, t] for t in tags) + " |" for r in range(a.rounds))
     (a.out / f"{a.name}.md").write_text(md + "\n", encoding="utf-8")
     print(md)
 
@@ -221,7 +221,7 @@ def report(a):
 
 
 def compare(a):
-    run([sys.executable, HERE / "compare.py", a.out, a.tags])
+    run([sys.executable, HERE / "compare.py", a.out, a.tags, a.name.replace("bench", "compare")])
 
 
 if __name__ == "__main__":

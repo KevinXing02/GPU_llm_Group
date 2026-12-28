@@ -1121,6 +1121,9 @@ float* malloc_and_point(float** targets[], const size_t* act_sizes, int n) {
     }
     float* acts_memory;
     cudaCheck(cudaMalloc((void**)&acts_memory, num_activations * sizeof(float)));
+    // A1 O2: the softmax kernels write only the lower triangle of att, and causal_gemm needs the rest to be 0.
+    // cudaMalloc does not promise zeroed memory, so clear the buffer once here.
+    cudaCheck(cudaMemset(acts_memory, 0, num_activations * sizeof(float)));
     float* acts_memory_iterator = acts_memory;
     for (size_t i = 0; i < n; i++) {
         *(targets[i]) = acts_memory_iterator;

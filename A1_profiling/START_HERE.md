@@ -31,10 +31,10 @@ You can skip §3.1 (O1) and §3.3 (O3) unless you need the details.
    - The softmax kernels write only the lower triangle. `causal_gemm` therefore needs the upper triangle of `att` and
      `dpreatt` to be exactly 0.
    - `dpreatt` sits in the gradient buffer, which `cudaMemset` clears every step: safe.
-   - `att` sits in the activation buffer, which is never cleared. It is zero only because a fresh `cudaMalloc` happens
-     to return zeroed memory; CUDA does not guarantee this. The llm.c baseline relies on the same thing.
-   - If you allocate, reuse or repack these buffers differently (for example in FP16), clear `att` once after
-     allocating it. Otherwise the results can be **silently wrong**. Re-run the PyTorch check either way.
+   - `att` sits in the activation buffer. `cudaMalloc` does not promise zeroed memory, so the A1 version clears this
+     buffer once after allocating it (`malloc_and_point`).
+   - If you allocate, reuse or repack these buffers differently (for example in FP16), keep that clearing for the new
+     `att` buffer. Otherwise the results can be **silently wrong**. Re-run the PyTorch check either way.
 3. **Switching O2 off and tuning it.**
    - `-DATT_BLOCK=0` gives O1 only.
    - `ATT_BLOCK` (default 128) sets the block size for the score GEMMs.

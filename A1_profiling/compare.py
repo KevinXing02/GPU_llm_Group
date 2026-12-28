@@ -10,6 +10,7 @@ import pandas as pd
 from report_common import BLUE, GRID, INK, MUTED, category, style
 
 out, tags = Path(sys.argv[1]), sys.argv[2].split(",")
+name = sys.argv[3] if len(sys.argv) > 3 else "compare"  # output file prefix
 style()
 rows, cats = [], {}
 for t in tags:
@@ -33,7 +34,7 @@ ax.grid(axis="x", color=GRID, lw=0.8)
 ax.set_axisbelow(True)
 ax.set_xlabel("Median step time (ms)")
 ax.set_title(f"Step time per version (speedup against {tags[0]})", loc="left", fontsize=11)
-fig.savefig(out / "compare_step.png", dpi=160, bbox_inches="tight")
+fig.savefig(out / f"{name}_step.png", dpi=160, bbox_inches="tight")
 
 tab = pd.DataFrame(cats).fillna(0)
 tab["change_ms"] = tab[tags[-1]] - tab[tags[0]]
@@ -43,5 +44,5 @@ md = "| Version | Step (ms) | Speedup |\n|---|---|---|\n" + "\n".join(
 md += "\n\nGPU time per category (ms, median per step):\n\n| Category | " + " | ".join(tags) + " | change |\n"
 md += "|---" * (len(tags) + 2) + "|\n"
 md += "\n".join(f"| {c} | " + " | ".join(f"{r[t]:.1f}" for t in tags) + f" | {r.change_ms:+.1f} |" for c, r in tab.iterrows())
-(out / "compare.md").write_text(md + "\n\n![step](compare_step.png)\n", encoding="utf-8")
+(out / f"{name}.md").write_text(md + f"\n\n![step]({name}_step.png)\n", encoding="utf-8")
 print(md)
