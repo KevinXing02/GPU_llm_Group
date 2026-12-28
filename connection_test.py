@@ -1,1 +1,0 @@
-print("VS Code - GitHub - Colab connection successful!")
