@@ -5,15 +5,15 @@ silently.
 
 ## Where things stand
 
-- A1 made FP32 training **1.079× faster** (measured; about 1.09× with the final block sizes).
-- GEMMs are still **91%** of the step, and all of them are compute-bound.
-- FP32 has little left to gain. FP16 Tensor Cores are the next lever: **up to 4.9×** if the GEMMs become 8× faster.
+- A1 made FP32 training **1.094–1.103× faster** (two runs of the clock-locked bench, final code).
+- GEMMs are still **92%** of the step, and all of them are compute-bound.
+- FP32 has little left to gain. FP16 Tensor Cores are the next lever: **up to 5.0×** if the GEMMs become 8× faster.
 
 ## Read in this order (about 20 minutes)
 
 | # | What | Why | Time |
 |---|---|---|---|
-| 1 | [A1_Report.ipynb](A1_Report.ipynb) §1, *Executive summary* | results table and measurement method | 3 min |
+| 1 | [A1_Report.ipynb](A1_Report.ipynb) §1, *Executive summary*, and Fig. 7 (§3.4) | results table, measurement method, bench spread | 3 min |
 | 2 | §4, *Status and handover* | what is done, what is open, concrete next steps for you | 5 min |
 | 3 | §2 and Fig. 1, Fig. 6 | where the time goes; why GEMMs are the target | 5 min |
 | 4 | §3.2, O2 (Fig. 2, Fig. 3) | you will change the attention GEMMs it introduced | 5 min |
@@ -47,7 +47,9 @@ You can skip §3.1 (O1) and §3.3 (O3) unless you need the details.
    - Add matching wrappers in `prof.h` before you profile.
 5. **Compare speed only with the fair bench.**
    - A hot T4 lowers its clock under the 70 W power cap, so runs differ by up to 25%.
-   - Use `a1.py bench`: SM clock locked at 585 MHz, versions alternating, median of 3 rounds × 20 steps.
+   - Use `a1.py bench`: SM clock locked at 585 MHz, versions alternating with rotating start order, median of rounds.
+   - Even with the lock, a hot GPU (about 80 °C) slows and scatters the steps (Fig. 7b). Run each comparison at least
+     twice.
    - Put your version and the A1 version in the same bench call.
    - Profile times (Nsight, CUDA events) are for shares and causes, not for speedups.
 6. **Check correctness before speed.**
