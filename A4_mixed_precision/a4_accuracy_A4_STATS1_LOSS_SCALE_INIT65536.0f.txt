@@ -1,0 +1,62 @@
+[System]
+Device 0: Tesla T4
+enable_tf32: 0
+[State]
+batch_size: 4
+seq_len: 64
+allocated 221 MiB for activations
+allocated 286 MiB for A4 FP16 buffers
+logits     rel_l2 5.348e-04  cosine 1.000000  max_abs 7.286e-01
+allocated 474 MiB for parameter gradients
+allocated 4 MiB for activation gradients
+LOSS OK: 5.269709 5.270008
+grads all  rel_l2 2.627e-03  cosine 0.999997  max_abs 4.091e-02
+wte        rel_l2 2.264e-03  cosine 0.999998  max_abs 4.091e-02
+wpe        rel_l2 5.010e-03  cosine 0.999988  max_abs 1.992e-04
+ln1w       rel_l2 5.084e-03  cosine 0.999995  max_abs 7.277e-03
+ln1b       rel_l2 4.417e-03  cosine 0.999992  max_abs 6.545e-04
+qkvw       rel_l2 5.234e-03  cosine 0.999990  max_abs 1.488e-03
+qkvb       rel_l2 4.709e-03  cosine 0.999990  max_abs 4.740e-04
+attprojw   rel_l2 4.463e-03  cosine 0.999991  max_abs 3.498e-04
+attprojb   rel_l2 4.097e-03  cosine 0.999992  max_abs 2.686e-04
+ln2w       rel_l2 3.949e-03  cosine 0.999997  max_abs 4.550e-03
+ln2b       rel_l2 4.749e-03  cosine 0.999992  max_abs 8.410e-04
+fcw        rel_l2 5.086e-03  cosine 0.999991  max_abs 1.027e-03
+fcb        rel_l2 4.707e-03  cosine 0.999992  max_abs 4.132e-04
+fcprojw    rel_l2 5.415e-03  cosine 0.999989  max_abs 8.501e-04
+fcprojb    rel_l2 4.798e-03  cosine 0.999992  max_abs 1.080e-04
+lnfw       rel_l2 7.849e-03  cosine 0.999995  max_abs 9.310e-04
+lnfb       rel_l2 2.484e-03  cosine 0.999997  max_abs 1.322e-04
+allocated 474 MiB for AdamW optimizer state m
+allocated 474 MiB for AdamW optimizer state v
+a4 stats: scale 65536, gradient operands 43548672, overflow 0, flushed to zero 1179348 (2.7081 %)
+step 0: loss 5.269709 (took 50.590952 ms)
+a4 stats: scale 65536, gradient operands 43548672, overflow 0, flushed to zero 621496 (1.4271 %)
+step 1: loss 4.066410 (took 58.507345 ms)
+a4 stats: scale 65536, gradient operands 43548672, overflow 0, flushed to zero 685024 (1.5730 %)
+step 2: loss 3.366408 (took 57.469546 ms)
+a4 stats: scale 65536, gradient operands 43548672, overflow 0, flushed to zero 1032476 (2.3709 %)
+step 3: loss 2.812461 (took 57.966390 ms)
+a4 stats: scale 65536, gradient operands 43548672, overflow 0, flushed to zero 1828273 (4.1982 %)
+step 4: loss 2.315128 (took 56.177174 ms)
+a4 stats: scale 65536, gradient operands 43548672, overflow 0, flushed to zero 3007693 (6.9065 %)
+step 5: loss 1.851036 (took 56.414707 ms)
+a4 stats: scale 65536, gradient operands 43548672, overflow 0, flushed to zero 4607920 (10.5811 %)
+step 6: loss 1.400330 (took 46.284836 ms)
+a4 stats: scale 65536, gradient operands 43548672, overflow 0, flushed to zero 7011713 (16.1009 %)
+step 7: loss 0.999462 (took 46.210987 ms)
+a4 stats: scale 65536, gradient operands 43548672, overflow 0, flushed to zero 8774647 (20.1491 %)
+step 8: loss 0.626833 (took 46.701441 ms)
+a4 stats: scale 65536, gradient operands 43548672, overflow 0, flushed to zero 10118067 (23.2339 %)
+step 9: loss 0.378512 (took 45.985006 ms)
+loss ok at step 0: 5.269709 5.270007
+loss ok at step 1: 4.066410 4.059707
+loss ok at step 2: 3.366408 3.375123
+LOSS MISMATCH AT STEP 3: 2.812461 2.800783
+loss ok at step 4: 2.315128 2.315382
+loss ok at step 5: 1.851036 1.849029
+loss ok at step 6: 1.400330 1.394656
+loss ok at step 7: 0.999462 0.999147
+loss ok at step 8: 0.626833 0.624080
+loss ok at step 9: 0.378512 0.376511
+losses within 1e-2 of PyTorch: 0

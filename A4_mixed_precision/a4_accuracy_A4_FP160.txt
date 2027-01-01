@@ -1,0 +1,51 @@
+[System]
+Device 0: Tesla T4
+enable_tf32: 0
+[State]
+batch_size: 4
+seq_len: 64
+allocated 221 MiB for activations
+logits     rel_l2 3.619e-06  cosine 1.000000  max_abs 4.425e-03
+allocated 474 MiB for parameter gradients
+allocated 4 MiB for activation gradients
+LOSS OK: 5.270010 5.270008
+grads all  rel_l2 5.741e-06  cosine 1.000000  max_abs 2.569e-05
+wte        rel_l2 3.946e-06  cosine 1.000000  max_abs 2.569e-05
+wpe        rel_l2 2.137e-05  cosine 1.000000  max_abs 8.680e-07
+ln1w       rel_l2 1.141e-05  cosine 1.000000  max_abs 1.303e-05
+ln1b       rel_l2 1.064e-05  cosine 1.000000  max_abs 1.781e-06
+qkvw       rel_l2 1.475e-05  cosine 1.000000  max_abs 3.412e-06
+qkvb       rel_l2 1.367e-05  cosine 1.000000  max_abs 2.545e-06
+attprojw   rel_l2 1.642e-05  cosine 1.000000  max_abs 1.594e-06
+attprojb   rel_l2 1.527e-05  cosine 1.000000  max_abs 1.162e-06
+ln2w       rel_l2 1.030e-05  cosine 1.000000  max_abs 1.723e-05
+ln2b       rel_l2 1.294e-05  cosine 1.000000  max_abs 2.597e-06
+fcw        rel_l2 1.540e-05  cosine 1.000000  max_abs 1.997e-06
+fcb        rel_l2 1.289e-05  cosine 1.000000  max_abs 1.647e-06
+fcprojw    rel_l2 1.761e-05  cosine 1.000000  max_abs 1.377e-06
+fcprojb    rel_l2 1.160e-05  cosine 1.000000  max_abs 2.566e-07
+lnfw       rel_l2 3.967e-05  cosine 1.000000  max_abs 4.262e-06
+lnfb       rel_l2 6.318e-06  cosine 1.000000  max_abs 5.546e-07
+allocated 474 MiB for AdamW optimizer state m
+allocated 474 MiB for AdamW optimizer state v
+step 0: loss 5.270010 (took 34.204850 ms)
+step 1: loss 4.059696 (took 45.733628 ms)
+step 2: loss 3.375109 (took 89.511925 ms)
+step 3: loss 2.800756 (took 87.725166 ms)
+step 4: loss 2.315363 (took 75.698055 ms)
+step 5: loss 1.849012 (took 67.697344 ms)
+step 6: loss 1.394638 (took 68.497290 ms)
+step 7: loss 0.999126 (took 66.956299 ms)
+step 8: loss 0.624077 (took 67.791988 ms)
+step 9: loss 0.376510 (took 67.554932 ms)
+loss ok at step 0: 5.270010 5.270007
+loss ok at step 1: 4.059696 4.059707
+loss ok at step 2: 3.375109 3.375123
+loss ok at step 3: 2.800756 2.800783
+loss ok at step 4: 2.315363 2.315382
+loss ok at step 5: 1.849012 1.849029
+loss ok at step 6: 1.394638 1.394656
+loss ok at step 7: 0.999126 0.999147
+loss ok at step 8: 0.624077 0.624080
+loss ok at step 9: 0.376510 0.376511
+losses within 1e-2 of PyTorch: 1
