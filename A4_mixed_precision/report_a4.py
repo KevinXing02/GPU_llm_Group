@@ -1,4 +1,4 @@
-"""Figures of A4_Report.ipynb, all read from the result files next to this script."""
+"""Figures of A4_Report.ipynb. Data is read from results/ (or, if not there, from the folder of this script)."""
 import re
 from pathlib import Path
 
@@ -14,6 +14,11 @@ plt.rcParams.update({"font.size": 10, "text.color": INK, "axes.labelcolor": MUTE
                      "legend.frameon": False, "savefig.dpi": 160})
 
 
+def _data(name):
+    p = HERE / "results" / name
+    return p if p.exists() else HERE / name
+
+
 def _done(fig, name):
     FIG.mkdir(exist_ok=True)
     fig.savefig(FIG / f"{name}.png", bbox_inches="tight", facecolor="white")
@@ -21,12 +26,12 @@ def _done(fig, name):
 
 
 def _ops(name):
-    o = pd.read_csv(HERE / name)
+    o = pd.read_csv(_data(name))
     return o.groupby("op").self_ms.sum() / o.step.nunique()
 
 
 def speedup():
-    b = pd.read_csv(HERE / "bench_final.csv")
+    b = pd.read_csv(_data("bench_final.csv"))
     med = b.groupby("tag").median_ms.median()
     names = {"a1": "A1 (FP32)", "a4_cast": "A4, separate casts", "a4": "A4, fused casts"}
     fig, ax = plt.subplots(figsize=(8, 2.4))
@@ -98,7 +103,7 @@ def gemm_groups():
 
 
 def _stats(scale):
-    text = (HERE / f"a4_accuracy_A4_STATS1_LOSS_SCALE_INIT{scale}.0f.txt").read_text()
+    text = _data(f"a4_accuracy_A4_STATS1_LOSS_SCALE_INIT{scale}.0f.txt").read_text()
     return [float(x) for x in re.findall(r"flushed to zero \d+ \(([\d.]+) %\)", text)]
 
 
@@ -117,7 +122,7 @@ def underflow():
 
 def gradient_error():
     def errors(f):
-        return {m[0]: float(m[1]) for m in re.findall(r"^(\w+)\s+rel_l2 ([\d.e+-]+)", (HERE / f).read_text(), re.M)}
+        return {m[0]: float(m[1]) for m in re.findall(r"^(\w+)\s+rel_l2 ([\d.e+-]+)", _data(f).read_text(), re.M)}
     fp32, fp16 = errors("a4_accuracy_A4_FP160.txt"), errors("a4_accuracy.txt")
     names = [n for n in fp16 if n != "logits"]
     y = np.arange(len(names))
@@ -138,7 +143,7 @@ def loss_curves():
             ("a4", "A4, loss scale 65536", BLUE, 1.5)]
     d = {}
     for tag, *_ in runs:
-        s = pd.read_csv(HERE / f"{tag}_clean_steps.csv")
+        s = pd.read_csv(_data(f"{tag}_clean_steps.csv"))
         d[tag] = s[s.warmup == 0].set_index("step").loss
     fig, (ax, bx) = plt.subplots(2, 1, figsize=(8, 5), sharex=True)
     for tag, label, color, lw in runs:
