@@ -1,0 +1,4 @@
+# "memory used on device" lines of the fused-vs-cast bench log (B=4, T=1024, T4), MiB
+a1,7995
+a4_cast,9021
+a4,10269
