@@ -66,6 +66,28 @@ cublasHandle_t cublas_handle;
 namespace cg = cooperative_groups;
 
 // ----------------------------------------------------------------------------
+// A4: mixed precision. GEMM inputs are FP16, GEMMs accumulate and write FP32. Everything else (LayerNorm, softmax,
+// GELU, AdamW, master weights) stays FP32. A -DA4_FP16=0 build behaves like the A1 file.
+#ifndef A4_FP16
+#define A4_FP16 1
+#endif
+#ifndef A4_STATS              // 1: count gradient values that overflow or flush to zero in FP16 (slower, not for timing)
+#define A4_STATS 0
+#endif
+#ifndef LOSS_SCALE_INIT
+#define LOSS_SCALE_INIT 65536.0f
+#endif
+#ifndef A4_FUSE               // 1: the softmax kernels write FP16 att / dpreatt themselves, no separate cast
+#define A4_FUSE 1
+#endif
+#if A4_STATS || !A4_FP16      // the counters live in the cast path; FP32 needs no FP16 output
+#undef A4_FUSE
+#define A4_FUSE 0
+#endif
+#ifndef LOSS_SCALE_GROWTH_INTERVAL
+#define LOSS_SCALE_GROWTH_INTERVAL 2000
+#endif
+// ----------------------------------------------------------------------------
 // all the kernels
 
 __device__ inline float4 add_float4(const float4& a, const float4& b) {
@@ -239,7 +261,7 @@ __device__ float vec_at(const float4& vec, int index) {
     return reinterpret_cast<const float*>(&vec)[index];
 }
 
-__global__ void softmax_forward_kernel5(float* out, float inv_temperature, const float* inp, int N, int T) {
+__global__ void softmax_forward_kernel5(float* out, float inv_temperature, const float* inp, int N, int T, __half* h_out) {
     // inp, out shape: (N, T, T), where N = B * NH
     // fuses the multiplication by scale inside attention
     // directly autoregressive, so we only compute the lower triangular part
@@ -297,6 +319,7 @@ __global__ void softmax_forward_kernel5(float* out, float inv_temperature, const
         // recalculation is faster than doing the round-trip through memory.
         float ev = expf(inv_temperature * (__ldcs(x + i) - global_maxval));
         __stcs(out + idx * T + i, ev * norm);
+        if (h_out != NULL) h_out[idx * T + i] = __float2half(ev * norm);  // A4_FUSE
     }
 }
 
@@ -445,7 +468,7 @@ __global__ void layernorm_backward_kernel2(float* dinp, float* dweight, float* d
 }
 
 __global__ void softmax_autoregressive_backward_kernel(float* dpreatt, const float* datt, const float* att,
-                                                       int B, int T, int C, float scale) {
+                                                       int B, int T, int C, float scale, __half* h_dpreatt) {
     constexpr const int BlockSize = 256;
     constexpr int T_per_block = 4;
     cg::thread_block block = cg::this_thread_block();
@@ -459,6 +482,7 @@ __global__ void softmax_autoregressive_backward_kernel(float* dpreatt, const flo
     att += idx * T * T;
     datt += idx * T * T;
     dpreatt += idx * T * T;
+    if (h_dpreatt != NULL) h_dpreatt += idx * T * T;
 
     if (warp.meta_group_rank() == 0) {
         block_acc[warp.thread_rank()] = 0;
@@ -484,7 +508,8 @@ __global__ void softmax_autoregressive_backward_kernel(float* dpreatt, const flo
             // don't touch the cache. Some parts will still be here from the previous loop, and
             // we want to exploit those.
             float acc = __ldcs(att_bth + t3) * (__ldcs(datt_bth + t3) - local_sum);
-            __stcs(dpreatt_bth + t3, scale * acc);
+            if (h_dpreatt != NULL) h_dpreatt[t * T + t3] = __float2half(scale * acc);  // A4_FUSE
+            else __stcs(dpreatt_bth + t3, scale * acc);
         }
     }
 }
@@ -688,21 +713,6 @@ __global__ void __launch_bounds__(16*16, 2) matmul_forward_kernel4(float* out,
 }
 
 
-// ----------------------------------------------------------------------------
-// A4: mixed precision. GEMM inputs are FP16, GEMMs accumulate and write FP32. Everything else (LayerNorm, softmax,
-// GELU, AdamW, master weights) stays FP32. A -DA4_FP16=0 build behaves like the A1 file.
-#ifndef A4_FP16
-#define A4_FP16 1
-#endif
-#ifndef A4_STATS              // 1: count gradient values that overflow or flush to zero in FP16 (slower, not for timing)
-#define A4_STATS 0
-#endif
-#ifndef LOSS_SCALE_INIT
-#define LOSS_SCALE_INIT 1024.0f
-#endif
-#ifndef LOSS_SCALE_GROWTH_INTERVAL
-#define LOSS_SCALE_GROWTH_INTERVAL 2000
-#endif
 #ifdef PROF_SCOPE             // defined by prof.h in the instrumented build
 #define A4_SCOPE(...) PROF_SCOPE(__VA_ARGS__)
 #else
@@ -720,6 +730,10 @@ struct A4State {
     float loss_scale;
     int good_steps, skipped_steps;
     bool skip_update;
+    // A4_FUSE: FP16 att of every layer and FP16 dpreatt of one layer, written by the softmax kernels
+    __half* h_att;
+    __half* h_dpreatt;
+    const float* att_base;              // FP32 att of layer 0, to find a layer's slot in h_att
 };
 static A4State a4 = {NULL, NULL, NULL, NULL, NULL, NULL, NULL, LOSS_SCALE_INIT, 0, 0, false};
 
@@ -785,7 +799,7 @@ static void a4_gemm(cublasOperation_t ta, cublasOperation_t tb, int m, int n, in
                              &beta, C, CUDA_R_32F, ldc, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT));
 }
 
-static void a4_init(const float* params, size_t num_parameters, int B, int T, int NH, int C, int Vp) {
+static void a4_init(const float* params, size_t num_parameters, const float* att, int L, int B, int T, int NH, int C, int Vp) {
     size_t cap = (size_t)B * T * max(Vp, max(4 * C, NH * T));  // largest single GEMM operand
     a4.params_base = params;
     cudaCheck(cudaMalloc((void**)&a4.h_params, num_parameters * sizeof(__half)));
@@ -795,7 +809,17 @@ static void a4_init(const float* params, size_t num_parameters, int B, int T, in
     cudaCheck(cudaMalloc((void**)&a4.stats, 3 * sizeof(unsigned long long)));
     cudaCheck(cudaMemset(a4.stats, 0, 3 * sizeof(unsigned long long)));
     cudaCheck(cudaMalloc((void**)&a4.found_inf, sizeof(int)));
-    printf("allocated %zu MiB for A4 FP16 buffers\n", ((num_parameters + 2 * cap) * sizeof(__half)) >> 20);
+    size_t fused = 0;
+#if A4_FUSE
+    size_t att_layer = (size_t)B * NH * T * T;
+    a4.att_base = att;
+    cudaCheck(cudaMalloc((void**)&a4.h_att, L * att_layer * sizeof(__half)));
+    cudaCheck(cudaMalloc((void**)&a4.h_dpreatt, att_layer * sizeof(__half)));
+    cudaCheck(cudaMemset(a4.h_att, 0, L * att_layer * sizeof(__half)));
+    cudaCheck(cudaMemset(a4.h_dpreatt, 0, att_layer * sizeof(__half)));
+    fused = (L + 1) * att_layer;
+#endif
+    printf("allocated %zu MiB for A4 FP16 buffers\n", ((num_parameters + 2 * cap + fused) * sizeof(__half)) >> 20);
 }
 
 static void a4_free() {
@@ -806,6 +830,8 @@ static void a4_free() {
     cudaCheck(cudaFree(a4.dlosses));
     cudaCheck(cudaFree(a4.stats));
     cudaCheck(cudaFree(a4.found_inf));
+    if (a4.h_att != NULL) cudaCheck(cudaFree(a4.h_att));
+    if (a4.h_dpreatt != NULL) cudaCheck(cudaFree(a4.h_dpreatt));
     a4 = {NULL, NULL, NULL, NULL, NULL, NULL, NULL, LOSS_SCALE_INIT, 0, 0, false};
 }
 
@@ -908,14 +934,15 @@ enum CausalGemm {
 // X, out and Y of SCORES: batch x (T, HS) row-major. Y = P of ROWS / COLS and S: batch x (T, T) row-major.
 // x_grad / y_grad only mark gradient operands for the A4_STATS counters
 void causal_gemm(CausalGemm kind, const float* X, const float* Y, float* out, int T, int HS, int batch,
-                 bool x_grad = false, bool y_grad = false) {
+                 bool x_grad = false, bool y_grad = false,
+                 const __half* h_x = NULL, const __half* h_y = NULL) {  // set when X / Y already exist in FP16
     const int blk = kind == CAUSAL_SCORES ? ATT_BLOCK : ATT_BLOCK_PV;  // 0 turns O2 off: one full GEMM as in the baseline
     const int bs = (blk > 0 && T % (blk > 0 ? blk : 1) == 0) ? blk : T;
     const int nb = T / bs;
     const long long sTH = (long long)T * HS, sTT = (long long)T * T;
 #if A4_FP16
-    a4_cast(a4.h_a, X, (size_t)batch * sTH, x_grad);
-    a4_cast(a4.h_b, Y, (size_t)batch * (kind == CAUSAL_SCORES ? sTH : sTT), y_grad);
+    if (h_x == NULL) { a4_cast(a4.h_a, X, (size_t)batch * sTH, x_grad); h_x = a4.h_a; }
+    if (h_y == NULL) { a4_cast(a4.h_b, Y, (size_t)batch * (kind == CAUSAL_SCORES ? sTH : sTT), y_grad); h_y = a4.h_b; }
 #endif
     // one batched GEMM; the offsets are in elements, the same for the FP32 and the FP16 operands
     auto gemm = [&](cublasOperation_t ta, cublasOperation_t tb, int m, int n, int k, long long off_x, long long off_y,
@@ -923,7 +950,7 @@ void causal_gemm(CausalGemm kind, const float* X, const float* Y, float* out, in
         const float one = 1.0f, zero = 0.0f;
 #if A4_FP16
         cublasCheck(cublasGemmStridedBatchedEx(cublas_handle, ta, tb, m, n, k, &one,
-                    a4.h_a + off_x, CUDA_R_16F, HS, sTH, a4.h_b + off_y, CUDA_R_16F, ldb, sb, &zero,
+                    h_x + off_x, CUDA_R_16F, HS, sTH, h_y + off_y, CUDA_R_16F, ldb, sb, &zero,
                     out + off_out, CUDA_R_32F, ldc, sc, batch, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT));
 #else
         cublasCheck(SGEMM_BATCHED_RAW(cublas_handle, ta, tb, m, n, k, &one, X + off_x, HS, sTH, Y + off_y, ldb, sb,
@@ -975,13 +1002,17 @@ void attention_forward(float* out, float* qkvr, float* att,
     // multiply all elements of preatt elementwise by scale
     float scale = 1.0 / sqrtf(HS);
     int grid_size = CEIL_DIV(B * NH * T * 32, softmax_block_size);
-    softmax_forward_kernel5<<<grid_size, softmax_block_size>>>(att, scale, preatt, B * NH, T);
+    __half* h_att = NULL;
+#if A4_FUSE
+    h_att = a4.h_att + (att - a4.att_base);
+#endif
+    softmax_forward_kernel5<<<grid_size, softmax_block_size>>>(att, scale, preatt, B * NH, T, h_att);
     cudaCheck(cudaGetLastError());
 
     // new approach: first cuBLAS another batched matmul
     float* vaccum = inp;
     // y = att @ v # (B, nh, T, T) @ (B, nh, T, hs) -> (B, nh, T, hs)
-    causal_gemm(CAUSAL_ROWS, v, att, vaccum, T, HS, B * NH);   // A1-O2
+    causal_gemm(CAUSAL_ROWS, v, att, vaccum, T, HS, B * NH, false, false, NULL, h_att);   // A1-O2
 
     // now unpermute
     // y = y.transpose(1, 2).contiguous().view(B, T, C) # re-assemble all head outputs side by side
@@ -1069,19 +1100,27 @@ void attention_backward(float* dinp, float* dqkvr, float* dpreatt, float* datt, 
     int num_blocks = CEIL_DIV(B * T * C, block_size);
     unpermute_kernel_backward<<<num_blocks, block_size>>>(scratch, dout, B, T, NH, HS);
     cudaCheck(cudaGetLastError());
+    const __half* h_att = NULL;
+#if A4_FUSE
+    h_att = a4.h_att + (att - a4.att_base);
+#endif
     // backward into datt
     causal_gemm(CAUSAL_SCORES, v, scratch, datt, T, HS, B * NH, false, true);   // A1-O2
     // backward into dv
-    causal_gemm(CAUSAL_COLS, scratch, att, dv, T, HS, B * NH, true, false);   // A1-O2
+    causal_gemm(CAUSAL_COLS, scratch, att, dv, T, HS, B * NH, true, false, NULL, h_att);   // A1-O2
     // backward into preatt
     int hs = C / NH; // head size
     float scale = 1.0f / sqrtf(hs);
-    softmax_autoregressive_backward_kernel<<<dim3(T / 4, B * NH), 256>>>(dpreatt, datt, att, B, T, C, scale);
+    __half* h_dpreatt = NULL;
+#if A4_FUSE
+    h_dpreatt = a4.h_dpreatt;
+#endif
+    softmax_autoregressive_backward_kernel<<<dim3(T / 4, B * NH), 256>>>(dpreatt, datt, att, B, T, C, scale, h_dpreatt);
     cudaCheck(cudaGetLastError());
     // backward into q
-    causal_gemm(CAUSAL_ROWS, k, dpreatt, dq, T, HS, B * NH, false, true);   // A1-O2
+    causal_gemm(CAUSAL_ROWS, k, dpreatt, dq, T, HS, B * NH, false, true, NULL, h_dpreatt);   // A1-O2
     // backward into k
-    causal_gemm(CAUSAL_COLS, q, dpreatt, dk, T, HS, B * NH, false, true);   // A1-O2
+    causal_gemm(CAUSAL_COLS, q, dpreatt, dk, T, HS, B * NH, false, true, NULL, h_dpreatt);   // A1-O2
     // backward into inp
     num_blocks = CEIL_DIV(B * NH * T * HS, block_size);
     permute_kernel_backward<<<num_blocks, block_size>>>(dinp, dq, dk, dv, B, T, NH, HS);
@@ -1429,7 +1468,7 @@ void gpt2_forward(GPT2 *model, int* inputs, int* targets, int B, int T) {
         cudaCheck(cudaMalloc((void**)&model->targets, B * T * sizeof(int)));
         cudaCheck(cudaMallocHost((void**)&model->cpu_losses, B * T * sizeof(float)));
 #if A4_FP16
-        a4_init(model->params_memory, model->num_parameters, B, T, NH, C, Vp);
+        a4_init(model->params_memory, model->num_parameters, model->acts.att, L, B, T, NH, C, Vp);
 #endif
     } else {
         // validate B,T is consistent with how we've allocated the memory before
